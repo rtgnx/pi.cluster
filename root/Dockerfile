@@ -65,11 +65,23 @@ RUN rm /etc/runit/runsvdir/default/ip6tables
 RUN rm /etc/runit/runsvdir/default/iptables
 RUN rm /etc/runit/runsvdir/default/rpcblkmapd
 RUN rm /etc/runit/runsvdir/default/rpcsvcgssd
+RUN rm /etc/runit/runsvdir/default/agetty-console
+RUN rm /etc/runit/runsvdir/default/agetty-generic
+RUN rm /etc/runit/runsvdir/default/agetty-hvc0
+RUN rm /etc/runit/runsvdir/default/agetty-hvsi0
+RUN rm /etc/runit/runsvdir/default/agetty-serial
+RUN rm /etc/runit/runsvdir/default/agetty-tty1
+RUN rm /etc/runit/runsvdir/default/agetty-tty2
+RUN rm /etc/runit/runsvdir/default/agetty-tty3
+RUN rm /etc/runit/runsvdir/default/agetty-tty4
+RUN rm /etc/runit/runsvdir/default/agetty-tty5
+RUN rm /etc/runit/runsvdir/default/agetty-tty6
+RUN rm /etc/runit/runsvdir/default/agetty-ttyAMA0
+RUN rm /etc/runit/runsvdir/default/agetty-ttyS0
+RUN rm /etc/runit/runsvdir/default/agetty-ttyUSB0
+
 ###################################################
-###################################################
-###################################################
-###################################################
-###################################################
+
 
 
 FROM ghcr.io/void-linux/void-glibc-full:20260501r1 AS worker
@@ -128,10 +140,7 @@ RUN rm -rf /var/cache/xbps/*
 
 
 ###################################################
-###################################################
-###################################################
-###################################################
-###################################################
+
 
 
 
