@@ -1,0 +1,281 @@
+#!/usr/bin/env python3
+
+"""Cluster HAT bridge and net-event helpers for the controller node.
+
+This service is the controller-side event loop for worker USB ethernet links.
+It listens for net-device udev events, attaches Cluster HAT worker ports to the
+controller bridge, and rewrites dnsmasq host entries from the currently learned
+worker MAC addresses.
+"""
+
+import os
+import subprocess
+import tempfile
+import time
+
+import pyudev
+from pyroute2 import IPRoute, NetlinkError
+
+
+class ClusterHatBridge:
+    """Manage the controller-side Linux bridge used for Cluster HAT worker links.
+
+    The class is responsible for ensuring the bridge exists, assigning the
+    controller address to it, attaching worker-facing interfaces, and reading
+    learned peer MAC addresses from the bridge forwarding database (FDB).
+    """
+
+    def __init__(self, name: str, cidr: str, ifnames: list[str], mtu=1500):
+        """Create or reuse a bridge and prepare it for worker port attachment.
+
+        Args:
+            name: Linux interface name for the bridge, for example ``unet0``.
+            cidr: IPv4 address and prefix length assigned to the bridge in CIDR
+                notation, for example ``10.10.10.5/29``.
+            ifnames: Expected worker-facing interface names that may later be
+                attached to the bridge, for example ``["p1", "p2", "p3", "p4"]``.
+            mtu: MTU to apply to the bridge and any attached worker-facing
+                interfaces. Defaults to ``1500``.
+        """
+        self.name = name
+        self.ifnames = ifnames
+        self.mtu = mtu
+        # A single IPRoute instance is reused for the lifetime of the service so
+        # all bridge, address, and FDB operations share one netlink socket.
+        self.ip = IPRoute()
+
+        idxs = self.ip.link_lookup(ifname=name)
+        if idxs:
+            self.br_idx = idxs[0]
+        else:
+            self.br_idx = self._create_bridge(name, ifnames)
+
+        # Ensure the bridge is configured consistently every time the service
+        # starts, even if the interface already existed.
+        self.ip.link("set", index=self.br_idx, mtu=self.mtu)
+        self.ip.link("set", index=self.br_idx, state="up")
+
+        ipv4, prefix = cidr.split("/", 1)
+
+        self._add_addr(ipv4, prefix)
+
+    def _add_addr(self, ipv4: str, prefix: str):
+        """Ensure the bridge has the requested IPv4 address configured.
+
+        Args:
+            ipv4: IPv4 address to assign to the bridge interface.
+            prefix: Prefix length for ``ipv4`` as a string, for example ``"29"``.
+        """
+        # Avoid re-adding the same address on every startup.
+        hasAddr = False
+        for addr_info in self.ip.get_addr(index=self.br_idx):
+            attrs = dict(addr_info["attrs"])
+            if attrs.get("IFA_ADDRESS") == ipv4 and addr_info.get("prefixlen") == int(
+                prefix
+            ):
+                hasAddr = True
+                break
+        if not hasAddr:
+            try:
+                self.ip.addr(
+                    "add", index=self.br_idx, address=ipv4, prefixlen=int(prefix)
+                )
+            except NetlinkError as e:
+                if e.code != 17:
+                    raise
+
+    def _create_bridge(self, ifname: str, ifnames: list[str]):
+        """Create the Linux bridge if it does not already exist.
+
+        Args:
+            ifname: Interface name to create for the bridge.
+            ifnames: Unused placeholder for expected member interface names.
+
+        Returns:
+            The kernel interface index for the created or existing bridge.
+        """
+        # The bridge may already exist because of a prior run or a concurrent
+        # startup race. EEXIST is expected and safe to ignore here.
+        try:
+            self.ip.link("add", ifname=ifname, kind="bridge")
+        except NetlinkError as exc:
+            # EEXIST race protection
+            if exc.code != 17:
+                raise
+        return self.ip.link_lookup(ifname=ifname)[0]
+
+    def _port_peer_hwaddr(self, ifname: str):
+        """Read the first learned worker MAC address for a bridge member port.
+
+        Args:
+            ifname: Bridge member interface name, for example ``p1``.
+
+        Returns:
+            The learned peer MAC address for ``ifname`` if one is present in the
+            bridge FDB, otherwise ``None``.
+        """
+        # Skip multicast and broadcast FDB entries; only a unicast learned peer
+        # MAC is useful for worker identification.
+        skip_prefixes = ("33:33:", "01:00:5e:")
+        skip_hwaddrs = {"ff:ff:ff:ff:ff:ff"}
+
+        idxs = self.ip.link_lookup(ifname=ifname)
+        if not idxs:
+            return None
+        ifindex = idxs[0]
+
+        # The bridge FDB also contains entries for the controller-side port
+        # itself. Capture that MAC so it can be filtered out explicitly.
+        port_link = self.ip.get_links(ifindex)[0]
+        port_attrs = dict(port_link["attrs"])
+        port_hwaddr = (port_attrs.get("IFLA_ADDRESS") or "").lower()
+
+        hwaddrs = self.ip.fdb("dump", ifindex=ifindex)
+
+        # Return the first learned non-local MAC for the port. In this setup,
+        # that is the worker gadget MAC dnsmasq should bind to the slot.
+        for entry in hwaddrs:
+            attrs = dict(entry["attrs"])
+            hwaddr = attrs.get("NDA_LLADDR")
+            master = attrs.get("NDA_MASTER")
+
+            if not hwaddr:
+                continue
+
+            hwaddr = hwaddr.lower()
+
+            if master is None:
+                continue
+
+            if hwaddr in skip_hwaddrs or hwaddr.startswith(skip_prefixes):
+                continue
+
+            if hwaddr == port_hwaddr.lower():
+                continue
+
+            return hwaddr
+
+    def attach_port(self, ifname: str):
+        """Attach a worker-facing interface to the bridge and bring it up.
+
+        Args:
+            ifname: Interface name to attach to the bridge, for example ``p1``.
+
+        Returns:
+            ``True`` when the interface exists and was configured, otherwise
+            ``False``.
+        """
+        # The port may have disappeared again by the time the event handler
+        # runs. Treat that as a normal no-op rather than an error.
+        idxs = self.ip.link_lookup(ifname=ifname)
+        if not idxs:
+            return False
+
+        port_idx = idxs[0]
+
+        # Keep the port MTU aligned with the bridge policy before enslaving it.
+        self.ip.link("set", index=port_idx, mtu=self.mtu)
+        self.ip.link("set", index=port_idx, master=self.br_idx)
+        self.ip.link("set", index=port_idx, state="up")
+        return True
+
+    def update_dnsmasq_config(self, fp: str):
+        """Rewrite a dnsmasq hosts file from the currently learned worker MACs.
+
+        Args:
+            fp: Filesystem path to the dnsmasq hosts file that should be
+                rewritten with bare ``MAC,IPv4,hostname`` entries for active
+                worker ports.
+
+        Returns:
+            A list of the generated host lines written to ``fp``.
+        """
+        # Slot names are fixed by physical Cluster HAT position, so the dnsmasq
+        # host file is rendered from a stable port -> IP/hostname map.
+        port_map = {
+            "p1": ("10.10.10.1", "w1"),
+            "p2": ("10.10.10.2", "w2"),
+            "p3": ("10.10.10.3", "w3"),
+            "p4": ("10.10.10.4", "w4"),
+        }
+        seen_hwaddrs = set()
+        lines = []
+
+        # Only include ports that currently have a learned worker MAC. Duplicate
+        # MACs are ignored so dnsmasq never receives two host entries for the
+        # same worker identity.
+        for ifname in self.ifnames:
+            if ifname not in port_map:
+                continue
+
+            hwaddr = self._port_peer_hwaddr(ifname)
+            if not hwaddr or hwaddr in seen_hwaddrs:
+                continue
+
+            ipv4, hostname = port_map[ifname]
+            lines.append(f"{hwaddr},{ipv4},{hostname}\n")
+            seen_hwaddrs.add(hwaddr)
+
+        # Rewrite the generated hosts file only when its contents actually
+        # change, then restart dnsmasq so the new slot mapping is applied.
+        rendered = "".join(lines)
+        current = ""
+        if os.path.exists(fp):
+            with open(fp, "r", encoding="utf-8") as dnsmasq_conf:
+                current = dnsmasq_conf.read()
+
+        if rendered != current:
+            os.makedirs(os.path.dirname(fp), exist_ok=True)
+            with tempfile.NamedTemporaryFile(
+                "w", dir=os.path.dirname(fp), delete=False, encoding="utf-8"
+            ) as dnsmasq_tmp:
+                dnsmasq_tmp.write(rendered)
+                dnsmasq_tmp.flush()
+                tmp_name = dnsmasq_tmp.name
+
+            os.replace(tmp_name, fp)
+            os.chmod(fp, 0o644)
+            subprocess.run(
+                ["sv", "restart", "dnsmasq"],
+                check=False,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                text=True,
+            )
+
+        return lines
+
+    def close(self):
+        """Release the underlying netlink socket used by ``pyroute2``."""
+        self.ip.close()
+
+
+def main():
+    """Listen for udev net events and attach Cluster HAT ports as they appear.
+
+    The function subscribes to udev netlink events, waits for ``p1`` through
+    ``p4`` to appear, attaches each port to ``unet0``, and then reads the
+    learned peer MAC address from the bridge FDB after a short settle delay.
+    """
+    # Subscribe only to net-device events. Cluster HAT rename rules transform
+    # worker gadget interfaces into p1..p4, and those stable names are the
+    # event keys the controller logic reacts to.
+    context = pyudev.Context()
+    monitor = pyudev.Monitor.from_netlink(context)
+    monitor.filter_by(subsystem="net")
+    bridge = ClusterHatBridge("unet0", "10.10.10.5/29", ["p1", "p2", "p3", "p4"])
+
+    for device in iter(monitor.poll, None):
+        if device.action == "add" and device.sys_name in {"p1", "p2", "p3", "p4"}:
+            # Attach the port immediately, then wait briefly for bridge learning
+            # to populate the worker MAC before regenerating dnsmasq state.
+            bridge.attach_port(device.sys_name)
+            time.sleep(5)
+            bridge.update_dnsmasq_config("/run/dnsmasq.d/unet-hosts.conf")
+            hwaddr = bridge._port_peer_hwaddr(device.sys_name)
+            print(f"{device.sys_name}: {hwaddr}")
+
+
+if __name__ == "__main__":
+    main()
+    SystemExit(0)

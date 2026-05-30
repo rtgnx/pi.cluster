@@ -1,0 +1,1 @@
+root=/dev/mmcblk0p2 rw rootwait modules-load=dwc2,i2c-dev,brcmfmac console=ttyAMA0,115200 console=tty1 loglevel=4 cgroup_enable=cpuset cgroup_enable=memory cgroup_memory=1

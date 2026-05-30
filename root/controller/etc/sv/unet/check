@@ -1,0 +1,10 @@
+#!/bin/sh
+set -eu
+
+[ -r ./conf ] && . ./conf
+
+BR_NAME="${BR_NAME:-unet0}"
+BR_ADDR="${BR_ADDR:-10.10.10.5/29}"
+
+ip link show "${BR_NAME}" >/dev/null 2>&1
+ip -o addr show dev "${BR_NAME}" | grep -F " ${BR_ADDR%/*}/" >/dev/null

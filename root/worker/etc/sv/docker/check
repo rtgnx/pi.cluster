@@ -1,0 +1,25 @@
+#!/bin/sh
+
+[ -r ./conf ] && . ./conf
+
+IFACE="${IFACE:-usb0}"
+MANAGER_ADDR="10.10.10.5"
+
+case "$(hostname)" in
+  w[1-4].lab) ;;
+  *) exit 1 ;;
+esac
+
+
+if docker info 2>/dev/null | grep  -q '^ Swarm: inactive' ; then
+    token="$(ssh -i $HOME/.ssh/cluster -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -t root@10.10.10.5 "docker swarm join-token -q worker" 2>/dev/null)"
+    token="$(printf '%s' "$token" | tr -d '\r\n')"
+    docker swarm join \
+        --listen-addr "${IFACE}" \
+        --advertise-addr "${IFACE}" \
+        --data-path-addr "${IFACE}" \
+        --token "${token}" "${MANAGER_ADDR}:2377"
+fi
+
+docker info 2>/dev/null | grep -q '^Swarm: inactive' || exit 0
+exit 1

@@ -1,0 +1,21 @@
+#!/bin/sh
+
+[ -r ./conf ] && . ./conf
+
+IFACE="${IFACE:-unet0}"
+
+
+if docker info 2>/dev/null | grep  -q '^ Swarm: inactive' ; then
+    docker swarm init \
+        --listen-addr "${IFACE}" \
+        --advertise-addr "${IFACE}" \
+        --data-path-addr "${IFACE}" || exit 1
+fi
+
+docker info 2>/dev/null | grep -q '^Swarm: active' || exit 1
+
+for i in 1 2 3 4; do
+    if ping -c 1 "10.10.10.$i" >/dev/null ; then
+        ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -t "10.10.10.$i" "vsv check docker"
+    fi
+done

@@ -1,0 +1,10 @@
+127.0.0.1 localhost
+::1 localhost
+
+10.10.10.1 w1 w1.lab
+10.10.10.2 w2 w2.lab
+10.10.10.3 w3 w3.lab
+10.10.10.4 w4 w4.lab
+10.10.10.5 pi4b pi4b.lab
+
+127.0.1.1 worker

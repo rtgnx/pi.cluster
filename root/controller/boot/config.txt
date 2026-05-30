@@ -1,0 +1,6 @@
+## Keep the VC4/KMS graphics driver disabled for headless, lower-power use.
+#dtoverlay=vc4-kms-v3d
+
+dtoverlay=dwc2
+dtparam=i2c_arm=on
+dtparam=audio=off

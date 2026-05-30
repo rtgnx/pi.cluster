@@ -1,0 +1,2 @@
+dtoverlay=dwc2
+dtparam=audio=off

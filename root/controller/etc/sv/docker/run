@@ -1,0 +1,27 @@
+#!/bin/sh
+exec 2>&1
+
+[ -r conf ] && . ./conf
+
+year="$(date +%Y 2>/dev/null || echo 0)"
+
+[ "$year" -gt 1970 ] || exit 0
+
+
+[ ! -b "${BLKDEV}" ] && exit 1
+
+if ! blkid "${BLKDEV}" >/dev/null 2>&1; then
+    mkfs.ext4 -F -L "DATA" "${BLKDEV}" || exit 1
+fi
+
+[ ! -d "${MOUNTPOINT}" ] && mkdir -p "${MOUNTPOINT}"
+
+if ! mountpoint -q "${MOUNTPOINT}"; then
+    mount "${BLKDEV}" "${MOUNTPOINT}" || exit 1
+fi
+
+[ ! -d "${DATA_ROOT}" ] && mkdir -p "${DATA_ROOT}"
+
+exportfs -rav || exit 1
+modprobe -q loop || exit 1
+exec chpst -o 1048576 -p 1048576 dockerd --data-root "${DATA_ROOT}" $OPTS 2>&1

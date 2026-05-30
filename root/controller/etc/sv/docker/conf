@@ -1,0 +1,4 @@
+DATA_ROOT="/v/controller"
+IFACE="unet0"
+BLKDEV="/dev/sda"
+MOUNTPOINT="/v"

@@ -1,0 +1,17 @@
+#!/bin/sh
+set -eu
+
+iface="${UNET_IFACE:-unet0}"
+conf_file="${DNSMASQ_CONF:-/etc/dnsmasq.d/unet.conf}"
+hosts_file="${DNSMASQ_HOSTS_FILE:-/run/dnsmasq.d/unet-hosts.conf}"
+
+[ ! -d "/var/lib/misc" ] && mkdir -p /var/lib/misc
+[ ! -d "$(dirname "${hosts_file}")" ] && mkdir -p "$(dirname "${hosts_file}")"
+[ ! -e "${hosts_file}" ] && : > "${hosts_file}"
+
+while ! ip link show "${iface}" >/dev/null 2>&1; do
+    sleep 1
+done
+
+exec 2>&1
+exec dnsmasq --keep-in-foreground --conf-file="${conf_file}"

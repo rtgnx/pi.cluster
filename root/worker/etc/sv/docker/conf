@@ -1,0 +1,2 @@
+SOURCE="pi4b.lab:/v"
+MOUNTPOINT=/v

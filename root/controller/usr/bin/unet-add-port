@@ -1,0 +1,48 @@
+#!/bin/sh
+set -eu
+
+#
+# Attach a Cluster HAT worker-facing interface to the controller bridge.
+#
+# What this script does:
+# 1. Read the target port name from the first positional argument.
+# 2. Load the bridge name and MTU defaults from /etc/sv/unet/conf when present.
+# 3. Verify both the bridge and target interface currently exist.
+# 4. Clamp the requested MTU to the interface's advertised max MTU if needed.
+# 5. Set the port MTU, enslave the port to the bridge, and bring the port up.
+#
+# Why this exists:
+# The udev rename rules for Cluster HAT worker links call this script when a
+# worker USB ethernet interface appears. Keeping the bridge-attach logic here
+# makes the udev action small and reusable, and lets the long-lived unet
+# service invoke the exact same behavior when it wants to reconcile ports.
+#
+# Notes:
+# - The script is intentionally tolerant: if MTU adjustment fails, it continues
+#   and still attempts to enslave the interface to the bridge.
+# - The script only acts when both the bridge and the port already exist; if a
+#   device disappears mid-event, the invocation becomes a no-op instead of a
+#   hard failure.
+
+port="$1"
+BR_NAME="unet0"
+BR_MTU="1500"
+
+# Allow the service-specific bridge configuration to override the defaults.
+[ -r /etc/sv/unet/conf ] && . /etc/sv/unet/conf
+
+[ -n "${port}" ] || exit 0
+
+if ip link show "${BR_NAME}" >/dev/null 2>&1 && ip link show "${port}" >/dev/null 2>&1; then
+    # Respect the interface's maximum MTU so we do not fail on devices that
+    # cannot support the bridge target value.
+    target_mtu="${BR_MTU}"
+    max_mtu="$(ip -d link show dev "${port}" 2>/dev/null | sed -n 's/.* maxmtu \([0-9][0-9]*\).*/\1/p' | head -n 1)"
+    if [ -n "${max_mtu}" ] && [ "${target_mtu}" -gt "${max_mtu}" ]; then
+        target_mtu="${max_mtu}"
+    fi
+    # MTU failure is not fatal; still try to attach the port to the bridge.
+    ip link set dev "${port}" mtu "${target_mtu}" || :
+    ip link set "${port}" master "${BR_NAME}"
+    ip link set "${port}" up
+fi
